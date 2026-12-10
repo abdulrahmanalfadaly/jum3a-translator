@@ -25,8 +25,21 @@ import java.util.concurrent.ConcurrentHashMap
  */
 class Translator(
     private val backend: ChatBackend,
+    private val claude: ClaudeBackend? = null,
     private val sleep: suspend (Long) -> Unit = { delay(it) },
 ) {
+    /** Use Claude for this request (the user's own key and chosen model). */
+    data class ClaudeChoice(val apiKey: String, val model: String)
+
+    /** Why Claude isn't being used right now (shown to the user), or null when all is well. */
+    @Volatile
+    var claudeProblem: String? = null
+        private set
+
+    @Volatile private var claudeCoolUntil = 0L
+    /** "key|model" that Claude rejected; not retried until the key or model changes. */
+    @Volatile private var claudeRejected: String? = null
+
     /** A line that was already interpreted, given back as context. */
     data class Turn(val malay: String, val english: String?, val arabic: String?)
 
@@ -66,13 +79,60 @@ class Translator(
     private val noSchema: MutableSet<String> = ConcurrentHashMap.newKeySet()
     private val noJson: MutableSet<String> = ConcurrentHashMap.newKeySet()
 
-    suspend fun translate(apiKey: String, models: List<String>, req: Request): Result {
-        val result = withModels(models) { model -> attempt(apiKey, model, req, FORMAT_SCHEMA) }
+    /**
+     * Interprets one chunk. With [claudeChoice], Claude is used first; if it can't answer (bad key,
+     * limit, outage, declined passage), the free Groq models take over automatically.
+     */
+    suspend fun translate(apiKey: String, models: List<String>, req: Request, claudeChoice: ClaudeChoice? = null): Result {
+        val result = tryClaude(claudeChoice, req)
+            ?: withModels(models) { model -> attempt(apiKey, model, req, FORMAT_SCHEMA) }
         // A suspiciously long "unfinished" tail would delay too much speech: translate everything instead.
         if (!req.finish && result.carry.length > MAX_CARRY_CHARS) {
-            return translate(apiKey, models, req.copy(finish = true))
+            return translate(apiKey, models, req.copy(finish = true), claudeChoice)
         }
         return result
+    }
+
+    private suspend fun tryClaude(choice: ClaudeChoice?, req: Request): Result? {
+        val api = claude ?: return null
+        if (choice == null || choice.apiKey.isBlank()) {
+            claudeProblem = null
+            return null
+        }
+        val id = "${choice.apiKey}|${choice.model}"
+        if (id == claudeRejected || System.currentTimeMillis() < claudeCoolUntil) return null
+        return try {
+            val raw = api.interpret(choice.apiKey, choice.model, SYSTEM_PROMPT, userPrompt(req, json = true), schema(req.target))
+            claudeProblem = null
+            parse(raw, req, choice.model)
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: ClaudeException) {
+            when (e.kind) {
+                ClaudeException.Kind.AUTH -> {
+                    claudeRejected = id
+                    claudeProblem = "Claude key rejected. Translating with Groq."
+                }
+                ClaudeException.Kind.MODEL -> {
+                    claudeRejected = id
+                    claudeProblem = "This Claude model isn't available on your key. Translating with Groq."
+                }
+                ClaudeException.Kind.RATE_LIMIT -> {
+                    claudeCoolUntil = System.currentTimeMillis() + 60_000
+                    claudeProblem = "Claude limit reached. Using Groq for a minute."
+                }
+                ClaudeException.Kind.REFUSED -> Unit // just this passage goes to Groq
+                else -> {
+                    claudeCoolUntil = System.currentTimeMillis() + 15_000
+                    claudeProblem = "${e.message}. Using Groq for now."
+                }
+            }
+            null
+        } catch (e: Exception) {
+            claudeCoolUntil = System.currentTimeMillis() + 15_000
+            claudeProblem = "Claude error. Using Groq for now."
+            null
+        }
     }
 
     /**
@@ -231,7 +291,8 @@ class Translator(
         }
     }
 
-    private fun schemaFormat(target: TargetLang): JSONObject {
+    /** The JSON schema of one interpretation for [target]. */
+    internal fun schema(target: TargetLang): JSONObject {
         val keys = buildList {
             add("malay")
             if (target.english) add("english")
@@ -241,22 +302,19 @@ class Translator(
         val props = JSONObject()
         keys.forEach { props.put(it, JSONObject().put("type", "string")) }
         return JSONObject()
+            .put("type", "object")
+            .put("properties", props)
+            .put("required", JSONArray(keys))
+            .put("additionalProperties", false)
+    }
+
+    private fun schemaFormat(target: TargetLang): JSONObject =
+        JSONObject()
             .put("type", "json_schema")
             .put(
                 "json_schema",
-                JSONObject()
-                    .put("name", "interpretation")
-                    .put("strict", true)
-                    .put(
-                        "schema",
-                        JSONObject()
-                            .put("type", "object")
-                            .put("properties", props)
-                            .put("required", JSONArray(keys))
-                            .put("additionalProperties", false),
-                    ),
+                JSONObject().put("name", "interpretation").put("strict", true).put("schema", schema(target)),
             )
-    }
 
     // ------------------------------------------------------------------------ parsing
 

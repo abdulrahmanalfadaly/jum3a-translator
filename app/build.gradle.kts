@@ -82,6 +82,8 @@ dependencies {
 
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2")
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
+    // Claude API (optional translator, used when the user adds a Claude key).
+    implementation("com.anthropic:anthropic-java:3.16.0")
 
     testImplementation("junit:junit:4.13.2")
     // Real org.json for unit tests (Android's copy is only a stub off-device).

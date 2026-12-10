@@ -368,6 +368,10 @@ private fun ControlPanel(state: EngineState, onStartStop: () -> Unit) {
                 }
                 Spacer(Modifier.height(10.dp))
             }
+            state.aiNotice?.let {
+                Text(it, style = MaterialTheme.typography.labelMedium, color = colors.tertiary)
+                Spacer(Modifier.height(8.dp))
+            }
             state.notice?.let {
                 Text(it, style = MaterialTheme.typography.labelMedium, color = colors.tertiary)
                 Spacer(Modifier.height(8.dp))

@@ -21,10 +21,22 @@ enum class MicSource(val title: String, val short: String, val detail: String) {
 enum class TalkType(val title: String, val detail: String, val topic: String, val hint: String) {
     KHUTBAH(
         "Khutbah", "Jumaat sermon at the mosque",
-        "Friday khutbah (sermon) at a mosque in Malaysia, delivered in Malay over a loudspeaker. " +
-            "It includes Arabic Quran verses, hadith and du'a.",
-        "Khutbah Jumaat. Sidang Jumaat yang dirahmati Allah sekalian, marilah kita bertakwa kepada Allah SWT. " +
-            "Sabda Rasulullah SAW.",
+        "Friday khutbah at a mosque in Malaysia, read in formal Malay over a loudspeaker, usually from the " +
+            "official text issued by JAKIM or the state religious department. Its usual order: the first khutbah " +
+            "opens in Arabic (praise of Allah, the shahadah, salawat on the Prophet ﷺ), then the call to taqwa " +
+            "(\"Sidang Jumaat yang dirahmati Allah sekalian, marilah kita…\") and the announced title " +
+            "(\"Mimbar pada hari ini akan membicarakan khutbah yang bertajuk…\"). The body quotes Quran verses " +
+            "(\"Firman Allah SWT dalam surah … ayat …\") and hadith (\"Sabda Rasulullah SAW\"), each recited in " +
+            "Arabic and then explained in Malay with \"yang bermaksud…\"; translate that Malay meaning as the " +
+            "content of the verse or hadith. It ends with practical points (\"Mengakhiri khutbah ini, mimbar " +
+            "ingin mengajak…\") and a short du'a. The second khutbah is mostly Arabic: salawat, du'a for the " +
+            "Muslims, and prayers for the Yang di-Pertuan Agong, the Sultan or Raja and the country; translate " +
+            "its Malay parts and mark the Arabic parts. Keep the dignified, formal register of a sermon.",
+        "Khutbah Jumaat. Sidang Jumaat yang dirahmati Allah sekalian, marilah kita meningkatkan ketakwaan kepada " +
+            "Allah SWT dengan melaksanakan segala suruhan-Nya dan meninggalkan segala larangan-Nya. Mimbar pada " +
+            "hari ini akan membicarakan khutbah yang bertajuk. Firman Allah SWT dalam surah, ayat, yang " +
+            "bermaksud. Sabda Rasulullah SAW. Kaum muslimin, muslimat, ummah, akidah, syariah, akhlak, ibadah, " +
+            "solat, zakat, sedekah, amanah, ukhuwah, insya-Allah, Yang di-Pertuan Agong, Duli Yang Maha Mulia Sultan.",
     ),
     KULIAH(
         "Kuliah", "Kuliah, ceramah or tazkirah",
@@ -49,6 +61,13 @@ enum class Pace(val title: String, val detail: String, val minSegMs: Int, val ma
     FAST("Fast", "English appears sooner, in smaller pieces. Uses more of the free quota.", 6_000, 12_000),
     BALANCED("Balanced", "Good translations with a short delay.", 9_000, 16_000),
     ACCURATE("Accurate", "Longer pieces give the AI more context; English comes a few seconds later.", 13_000, 24_000),
+}
+
+/** Claude models offered as the translator when the user adds a Claude key. */
+enum class ClaudeModel(val id: String, val title: String) {
+    OPUS("claude-opus-5-5", "Opus 5.5"),
+    SONNET("claude-sonnet-5-5", "Sonnet 5.5"),
+    HAIKU("claude-haiku-5-5", "Haiku 5.5"),
 }
 
 /** The language(s) the Malay speech is translated into. */
@@ -77,6 +96,9 @@ object Defaults {
 
 data class AppSettings(
     val apiKey: String = "",
+    /** Optional Claude API key (Claude Console). When set, Claude translates and Groq is the backup. */
+    val claudeKey: String = "",
+    val claudeModel: ClaudeModel = ClaudeModel.OPUS,
     val talkType: TalkType = TalkType.KHUTBAH,
     /** Optional names or words to expect (speaker, place, subject). Helps recognition and translation. */
     val notes: String = "",
@@ -122,8 +144,8 @@ class SettingsStore(context: Context) {
         save(next)
     }
 
-    /** Back to defaults, keeping the API key. */
-    fun reset() = update { AppSettings(apiKey = it.apiKey) }
+    /** Back to defaults, keeping the API keys. */
+    fun reset() = update { AppSettings(apiKey = it.apiKey, claudeKey = it.claudeKey, claudeModel = it.claudeModel) }
 
     private inline fun <reified E : Enum<E>> enumPref(key: String, default: E): E =
         prefs.getString(key, null)?.let { name -> runCatching { enumValueOf<E>(name) }.getOrNull() } ?: default
@@ -132,6 +154,8 @@ class SettingsStore(context: Context) {
         val d = AppSettings()
         return AppSettings(
             apiKey = prefs.getString("apiKey", d.apiKey) ?: d.apiKey,
+            claudeKey = prefs.getString("claudeKey", d.claudeKey) ?: d.claudeKey,
+            claudeModel = enumPref("claudeModel", d.claudeModel),
             talkType = enumPref("talkType", d.talkType),
             notes = prefs.getString("notes", d.notes) ?: d.notes,
             target = enumPref("target", d.target),
@@ -154,6 +178,8 @@ class SettingsStore(context: Context) {
 
     private fun save(s: AppSettings) = prefs.edit {
         putString("apiKey", s.apiKey)
+        putString("claudeKey", s.claudeKey)
+        putString("claudeModel", s.claudeModel.name)
         putString("talkType", s.talkType.name)
         putString("notes", s.notes)
         remove("language") // the speech is always Malay now

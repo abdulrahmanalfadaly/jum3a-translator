@@ -185,6 +185,62 @@ class TranslatorTest {
         assertTrue(translator(backend).translate("k", models, request()).isEmpty)
     }
 
+    private class FakeClaude(vararg replies: () -> String) : ClaudeBackend {
+        private val queue = replies.toMutableList()
+        val schemas = mutableListOf<JSONObject>()
+        var calls = 0
+        override suspend fun interpret(apiKey: String, model: String, system: String, user: String, schema: JSONObject): String {
+            calls++
+            schemas += schema
+            return queue.removeAt(0)()
+        }
+        override suspend fun checkKey(apiKey: String) = Unit
+    }
+
+    private val choice = Translator.ClaudeChoice("sk-ant-test", "claude-opus-5-5")
+
+    @Test
+    fun `with a Claude key, Claude translates and Groq is not called`() = runBlocking {
+        val groq = FakeBackend()
+        val claude = FakeClaude({ """{"malay":"a","english":"From Claude.","carry":""}""" })
+        val t = Translator(groq, claude, sleep = {})
+        val r = t.translate("k", models, request(), choice)
+        assertEquals("From Claude.", r.english)
+        assertEquals("claude-opus-5-5", r.model)
+        assertTrue(groq.calls.isEmpty())
+        assertEquals(listOf("malay", "english", "carry"), claude.schemas.single().getJSONArray("required").let { a -> (0 until a.length()).map { a.getString(it) } })
+        assertNull(t.claudeProblem)
+    }
+
+    @Test
+    fun `a rejected Claude key falls back to Groq and is not retried`() = runBlocking {
+        val groqReply: (Call) -> String = { """{"malay":"a","english":"From Groq.","carry":""}""" }
+        val groq = FakeBackend(groqReply, groqReply)
+        val claude = FakeClaude({ throw ClaudeException(ClaudeException.Kind.AUTH, "Claude key rejected") })
+        val t = Translator(groq, claude, sleep = {})
+        assertEquals("From Groq.", t.translate("k", models, request(), choice).english)
+        assertTrue(t.claudeProblem!!.contains("rejected"))
+        t.translate("k", models, request(), choice)
+        assertEquals(1, claude.calls) // not tried again with the same key
+    }
+
+    @Test
+    fun `a declined passage goes to Groq without a warning`() = runBlocking {
+        val groq = FakeBackend({ """{"malay":"a","english":"From Groq.","carry":""}""" })
+        val claude = FakeClaude({ throw ClaudeException(ClaudeException.Kind.REFUSED, "declined") })
+        val t = Translator(groq, claude, sleep = {})
+        assertEquals("From Groq.", t.translate("k", models, request(), choice).english)
+        assertNull(t.claudeProblem)
+    }
+
+    @Test
+    fun `without a Claude key only Groq is used`() = runBlocking {
+        val groq = FakeBackend({ """{"malay":"a","english":"From Groq.","carry":""}""" })
+        val claude = FakeClaude()
+        assertEquals("From Groq.", Translator(groq, claude, sleep = {}).translate("k", models, request(), null).english)
+        assertEquals(0, claude.calls)
+    }
+
     @Test
     fun `the running summary is produced from recent lines`() = runBlocking {
         val backend = FakeBackend({ "Topic: trust (amanah)\nPoints so far: faith needs trust\nNames: —\nTerms: amanah → trust / الأمانة" })

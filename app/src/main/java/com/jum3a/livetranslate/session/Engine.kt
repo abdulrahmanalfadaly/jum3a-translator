@@ -89,6 +89,8 @@ data class EngineState(
     val notice: String? = null,
     /** Microphone advice: too loud, blocked, switching modes. */
     val micHint: String? = null,
+    /** Why Claude isn't translating right now (Groq is used instead). */
+    val aiNotice: String? = null,
     val entries: List<Entry> = emptyList(),
 )
 
@@ -102,6 +104,7 @@ class Engine(
     private val app: Context,
     private val settings: SettingsStore,
     private val groq: GroqClient,
+    claude: com.jum3a.livetranslate.ai.ClaudeBackend? = null,
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
@@ -111,7 +114,7 @@ class Engine(
     private val _meter = MutableStateFlow(Meter())
     val meter: StateFlow<Meter> = _meter.asStateFlow()
 
-    private val translator = Translator(groq)
+    private val translator = Translator(groq, claude)
     private val audio = ConcurrentHashMap<Long, ByteArray>()
     private val asrQueue = Channel<Long>(Channel.UNLIMITED)
     private val mtQueue = Channel<Long>(Channel.UNLIMITED)
@@ -456,7 +459,9 @@ class Engine(
                     target = s.target,
                     finish = !inOrder,
                 ),
+                claudeChoice(s),
             )
+            postAiNotice()
             if (inOrder) {
                 lastMtId = id
                 carry = r.carry
@@ -513,7 +518,9 @@ class Engine(
                     target = s.target,
                     finish = true,
                 ),
+                claudeChoice(s),
             )
+            postAiNotice()
             if (r.isEmpty) return
             if (line != null) {
                 updateEntry(line.id) {
@@ -544,6 +551,14 @@ class Engine(
         summaryJob = scope.launch {
             translator.summarize(s.apiKey, Defaults.SUMMARY_MODELS, s.topic, current, recent)?.let { summary = it }
         }
+    }
+
+    private fun claudeChoice(s: AppSettings): Translator.ClaudeChoice? =
+        s.claudeKey.takeIf { it.isNotBlank() }?.let { Translator.ClaudeChoice(it, s.claudeModel.id) }
+
+    private fun postAiNotice() {
+        val problem = translator.claudeProblem
+        if (_state.value.aiNotice != problem) _state.update { it.copy(aiNotice = problem) }
     }
 
     private fun recentTurns(before: Long, count: Int): List<Translator.Turn> =
@@ -609,8 +624,13 @@ class Engine(
     }
 
     /** Vocabulary hint + the tail of what was just said, so Whisper keeps names and spelling consistent. */
-    private fun whisperPrompt(s: AppSettings): String =
-        "${s.asrHint.trim()} ${lastMalay.takeLast(250)}".trim().take(600)
+    private fun whisperPrompt(s: AppSettings): String {
+        // Whisper reads at most ~224 tokens of prompt: the latest words matter most, so they go last
+        // and the vocabulary hint is trimmed to fit around them.
+        val tail = lastMalay.takeLast(250).trim()
+        val hint = s.asrHint.trim().take(560 - tail.length)
+        return "$hint $tail".trim()
+    }
 
     private suspend fun saveToTranscript(e: Entry) = withContext(Dispatchers.IO) {
         runCatching {

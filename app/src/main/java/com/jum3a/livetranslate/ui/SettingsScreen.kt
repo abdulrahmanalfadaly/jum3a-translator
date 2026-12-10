@@ -97,6 +97,7 @@ import com.jum3a.livetranslate.R
 import com.jum3a.livetranslate.audio.AudioCapture
 import com.jum3a.livetranslate.audio.MicTest
 import com.jum3a.livetranslate.settings.AppSettings
+import com.jum3a.livetranslate.settings.ClaudeModel
 import com.jum3a.livetranslate.settings.Defaults
 import com.jum3a.livetranslate.settings.MicSource
 import com.jum3a.livetranslate.settings.Pace
@@ -151,6 +152,7 @@ fun SettingsScreen(onBack: () -> Unit) {
                 verticalArrangement = Arrangement.spacedBy(22.dp),
             ) {
                 KeyCard(s, store)
+                ClaudeCard(s, store)
                 TalkCard(s, store)
                 MicrophoneCard(s, store, engineState.running)
                 DisplayCard(s, store)
@@ -198,8 +200,14 @@ private fun KeyCard(s: AppSettings, store: SettingsStore) {
                         val cur = store.value
                         result = try {
                             val available = Graph.groq.listModels(cur.apiKey).toSet()
-                            val missing = (Defaults.ASR_MODELS + cur.modelList()).count { it !in available }
-                            true to if (missing == 0) "Key works" else "Key works · $missing model${if (missing > 1) "s" else ""} unavailable"
+                            val speechMissing = Defaults.ASR_MODELS.filter { it !in available }
+                            val missing = cur.modelList().filter { it !in available }
+                            when {
+                                speechMissing.size == Defaults.ASR_MODELS.size ->
+                                    false to "Key works, but speech recognition isn't available on it"
+                                missing.isEmpty() && speechMissing.isEmpty() -> true to "Key works"
+                                else -> true to "Key works · skipping ${(speechMissing + missing).joinToString { it.substringAfter('/') }}"
+                            }
                         } catch (e: Exception) {
                             false to (e.message ?: "Test failed")
                         }
@@ -217,6 +225,65 @@ private fun KeyCard(s: AppSettings, store: SettingsStore) {
                     modifier = Modifier.weight(1f),
                 )
             }
+        }
+    }
+}
+
+@Composable
+private fun ClaudeCard(s: AppSettings, store: SettingsStore) {
+    val uriHandler = LocalUriHandler.current
+    val scope = rememberCoroutineScope()
+    var showKey by remember { mutableStateOf(false) }
+    var testing by remember { mutableStateOf(false) }
+    var result by remember { mutableStateOf<Pair<Boolean, String>?>(null) }
+
+    SettingsCard("Claude translator") {
+        OutlinedTextField(
+            value = s.claudeKey,
+            onValueChange = { v -> store.update { it.copy(claudeKey = v.trim()) } },
+            placeholder = { Text("sk-ant-… (optional)") },
+            singleLine = true,
+            shape = RoundedCornerShape(14.dp),
+            colors = fieldColors(),
+            visualTransformation = if (showKey) VisualTransformation.None else PasswordVisualTransformation(),
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false),
+            trailingIcon = { TextButton(onClick = { showKey = !showKey }) { Text(if (showKey) "Hide" else "Show") } },
+            modifier = Modifier.fillMaxWidth(),
+        )
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+            OutlinedButton(onClick = { uriHandler.openUri("https://console.anthropic.com/settings/keys") }, border = goldBorder()) {
+                Text("Get a key")
+            }
+            Button(
+                enabled = s.claudeKey.isNotBlank() && !testing,
+                onClick = {
+                    testing = true
+                    result = null
+                    scope.launch {
+                        result = try {
+                            Graph.claude.checkKey(store.value.claudeKey)
+                            true to "Key works"
+                        } catch (e: Exception) {
+                            false to (e.message ?: "Test failed")
+                        }
+                        testing = false
+                    }
+                },
+            ) { Text(if (testing) "Testing…" else "Test") }
+            result?.let { (ok, msg) ->
+                Text(
+                    (if (ok) "✓ " else "✗ ") + msg,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (ok) Mint else MaterialTheme.colorScheme.error,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+            }
+        }
+        if (s.claudeKey.isNotBlank()) {
+            FieldLabel("Model")
+            Segmented(ClaudeModel.entries.map { it to it.title }, s.claudeModel) { m -> store.update { it.copy(claudeModel = m) } }
         }
     }
 }
